@@ -7,6 +7,7 @@ use Dotenv\Dotenv;
 require_once __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/modules/bitrix.module.php';
 require_once __DIR__ . '/modules/telethon.module.php';
+require_once __DIR__ . '/modules/matrix.module.php';
 
 if (class_exists(Dotenv::class) && file_exists(__DIR__ . '/.env')) {
     Dotenv::createImmutable(__DIR__)->safeLoad();
@@ -154,7 +155,8 @@ if (str_starts_with($text, '/help')) {
 } elseif (str_starts_with($text, '/whoami')) {
     $responseText = buildWhoAmIText($payload, $message);
 } else {
-    $responseText = bitrixDispatchCommand($text, $fromId, $peerBitrixMap, $bitrix24Url, $bitrix24Token);
+    $responseText = unreadDispatchCommand($text,$fromId,(int)($payload['group_id'] ?? 0),$vkomanderUrl,$vkomanderToken);
+    if ($responseText === null) $responseText = bitrixDispatchCommand($text, $fromId, $peerBitrixMap, $bitrix24Url, $bitrix24Token);
     if ($responseText === null) {
         $responseText = telethonDispatchCommand(
             $text,
@@ -163,6 +165,9 @@ if (str_starts_with($text, '/help')) {
             $vkomanderUrl,
             $vkomanderToken
         );
+    }
+    if ($responseText === null) {
+        $responseText = matrixDispatchCommand($text, $fromId, (int)($payload['group_id'] ?? 0), $nonce, $vkomanderUrl, $vkomanderToken);
     }
 }
 
@@ -174,22 +179,25 @@ if ($responseText !== null && $responseText !== '' && $peerId > 0) {
             'command_text' => $text,
         ]);
     } else {
-        $sendResult = sendVkMessage(
-            $vkToken,
-            $vkApiVersion,
-            $peerId,
-            $responseText,
-            $vkTimeout,
-            $proxyEnabled,
-            $proxyList
-        );
-        logWebhook($loggingEnabled, $logFile, [
-            'event' => 'command_handled',
-            'command_text' => $text,
-            'peer_id' => $peerId,
-            'nonce' => $nonce,
-            'send_result' => $sendResult,
-        ]);
+        $responseParts = unreadIsCommand($text) ? unreadResponseParts($responseText) : [$responseText];
+        foreach ($responseParts as $responsePart) {
+            $sendResult = sendVkMessage(
+                $vkToken,
+                $vkApiVersion,
+                $peerId,
+                $responsePart,
+                $vkTimeout,
+                $proxyEnabled,
+                $proxyList
+            );
+            logWebhook($loggingEnabled, $logFile, [
+                'event' => 'command_handled',
+                'command_text' => $text,
+                'peer_id' => $peerId,
+                'nonce' => $nonce,
+                'send_result' => $sendResult,
+            ]);
+        }
     }
 }
 
@@ -287,6 +295,7 @@ function buildHelpText(int $fromId, array $peerBitrixMap, array $peerTelethonMap
         "Available commands:",
         "/help - show available commands",
         "/whoami - show current VK callback session details",
+        "unread [поиск] — непрочитанные Telegram и Matrix",
     ];
 
     if (isset($peerBitrixMap[$fromId])) {
@@ -296,6 +305,7 @@ function buildHelpText(int $fromId, array $peerBitrixMap, array $peerTelethonMap
     if (isset($peerTelethonMap[$fromId])) {
         $lines[] = "telethon";
         $lines[] = "telethon status";
+        $lines[] = "telethon unread [поиск]";
         $lines[] = "telethon relays | relays on|off";
         $lines[] = "telethon get {contact_id} [count]";
         $lines[] = "telethon contacts {query}";
@@ -303,6 +313,7 @@ function buildHelpText(int $fromId, array $peerBitrixMap, array $peerTelethonMap
         $lines[] = "telethon relay {contact_id} [on|off|true|false]";
     }
 
+    $lines[] = matrixUsage();
     return implode("\n", $lines);
 }
 

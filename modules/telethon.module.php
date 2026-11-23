@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/unread.module.php';
+
 /**
  * @param array<int, int> $peerTelethonMap VK from_id → telethon profile id
  */
@@ -40,6 +42,13 @@ function telethonDispatchCommand(
 
     $sub = mb_strtolower($tokens[1], 'UTF-8');
 
+    if ($sub === 'unread') {
+        $payload=['telethon_id'=>$telethonId,'vk_from_id'=>$fromId];
+        $query=trim(implode(' ',array_slice($tokens,2)));
+        if ($query!=='') $payload['query']=$query;
+        $result=telethonApiRequest($vkomanderUrl,$vkomanderToken,'unread',$payload);
+        return empty($result['ok']) ? 'telethon error: '.telethonFormatError($result) : unreadFormat($result['data'],'Telegram · непрочитанные');
+    }
     if ($sub === 'status') {
         return telethonHandleStatus($vkomanderUrl, $vkomanderToken, $telethonId, $fromId);
     }
@@ -121,6 +130,7 @@ function telethonUsage(): string
         'telethon — команды профиля Telegram (vkomander):',
         'telethon',
         'telethon status',
+        'telethon unread [поиск]',
         'telethon relays',
         'telethon relays on|off|true|false',
         'telethon get {contact_id} [count]',
@@ -370,6 +380,8 @@ function telethonHandleRelay(
     return 'telethon: relay [' . $contactId . '] ' . $state;
 }
 
+require_once __DIR__ . '/unread.module.php';
+
 /**
  * @param array<string, mixed> $payload
  * @return array{ok: bool, data?: array<string, mixed>, error?: string, http?: int}
@@ -401,10 +413,11 @@ function telethonApiRequest(string $baseUrl, string $token, string $action, arra
     $curlErrno = curl_errno($ch);
     $curlError = curl_error($ch);
     $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $requestSent = curl_getinfo($ch, CURLINFO_REQUEST_SIZE) > 0;
     curl_close($ch);
 
     if ($curlErrno !== 0) {
-        return ['ok' => false, 'error' => 'curl_error: ' . $curlError];
+        return ['ok' => false, 'error' => 'curl_error: ' . $curlError, 'curl_errno' => $curlErrno, 'request_sent' => $requestSent];
     }
 
     $data = json_decode((string) ($response ?? ''), true);
@@ -419,6 +432,8 @@ function telethonApiRequest(string $baseUrl, string $token, string $action, arra
 
     return ['ok' => true, 'data' => $data];
 }
+
+require_once __DIR__ . '/unread.module.php';
 
 /**
  * @param array<string, mixed> $result
