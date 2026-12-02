@@ -22,23 +22,39 @@ function bitrixDispatchCommand(
         return null;
     }
 
-    if (count($tokens) > 3) {
-        return bitrixUsage();
-    }
     $time = null;
+    $day = [];
     $action = isset($tokens[1]) ? mb_strtolower($tokens[1], 'UTF-8') : '';
     if ($action === 'timeman') {
-        $date = isset($tokens[2]) ? trim($tokens[2]) : '';
-        if ($date !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        $date = $tokens[2] ?? null;
+        if ($date !== null && (!preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)
+            || !checkdate((int) substr($date, 5, 2), (int) substr($date, 8, 2), (int) substr($date, 0, 4)))) {
+            return 'Некорректная дата. Используйте ГГГГ-ММ-ДД.';
+        }
+        if (count($tokens) === 6) {
+            [, , , $start, $finish, $break] = $tokens;
+            foreach ([$start, $finish, $break] as $dayTime) {
+                if (!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/D', $dayTime)) {
+                    return 'Некорректное время. Укажите начало, окончание и перерыв в формате ЧЧ:ММ:СС.';
+                }
+            }
+            $day = ['date' => $date, 'start' => $start, 'finish' => $finish, 'break' => $break];
+        } elseif (count($tokens) > 3) {
             return bitrixUsage();
         }
-    } elseif (!in_array($action, ['start', 'pause', 'resume', 'finish'], true)) {
+    } elseif (count($tokens) > 3 || !in_array($action, ['start', 'pause', 'resume', 'finish'], true)) {
         return bitrixUsage();
     } elseif (isset($tokens[2])) {
-        if (!preg_match('/^(\d{1,2})(?::([0-5]\d))?$/', $tokens[2], $matches) || (int) $matches[1] > 23) {
-            return 'Некорректное время. Используйте час от 0 до 23: например, 9, 9:00 или 09:00.';
+        $pattern = $action === 'pause' ? '/^(\d{1,2})(?::([0-5]\d))?$/D' : '/^(\d{1,2})(?::([0-5]\d)(?::([0-5]\d))?)?$/D';
+        if (!preg_match($pattern, $tokens[2], $matches) || (int) $matches[1] > 23) {
+            return $action === 'pause'
+                ? 'Некорректное время. Используйте, например, 9 или 09:00.'
+                : 'Некорректное время. Используйте, например, 9, 09:00 или 09:00:25.';
         }
-        $time = sprintf('%02d:%02d', (int) $matches[1], (int) ($matches[2] ?? 0));
+        $time = sprintf('%02d:%s', (int) $matches[1], $matches[2] ?? '00');
+        if (isset($matches[3])) {
+            $time .= ':' . $matches[3];
+        }
     }
 
     $bitrixUserId = $peerBitrixMap[$fromId] ?? null;
@@ -46,9 +62,8 @@ function bitrixDispatchCommand(
         return 'bitrix error: bitrix user not linked';
     }
 
-    if ($action === 'timeman') {
-        $date = isset($tokens[2]) ? trim($tokens[2]) : '';
-        $result = bitrixFetchTimeman($bitrix24Url, $bitrix24Token, $bitrixUserId, $date === '' ? null : $date);
+    if ($action === 'timeman' && $day === []) {
+        $result = bitrixFetchTimeman($bitrix24Url, $bitrix24Token, $bitrixUserId, $date);
         if (!$result['ok']) {
             return (string) ($result['error'] ?? 'bitrix error');
         }
@@ -62,11 +77,12 @@ function bitrixDispatchCommand(
         return bitrixFormatTimeman($data);
     }
 
-    $result = bitrixSendTimeman($bitrix24Url, $bitrix24Token, $bitrixUserId, $action, $time);
+    $result = bitrixSendTimeman($bitrix24Url, $bitrix24Token, $bitrixUserId, $action === 'timeman' ? 'setDay' : $action, $time, $day);
     if (!$result['ok']) {
         return (string) ($result['error'] ?? 'bitrix error');
     }
-    $status = bitrixFetchTimeman($bitrix24Url, $bitrix24Token, $bitrixUserId, isset($result['data']['date']) ? (string) $result['data']['date'] : null);
+    $changedDate = $result['data']['date'] ?? $day['date'] ?? null;
+    $status = bitrixFetchTimeman($bitrix24Url, $bitrix24Token, $bitrixUserId, $changedDate === null ? null : (string) $changedDate);
     if (!$status['ok']) {
         return 'Команда выполнена, но не удалось получить табель: ' . ($status['error'] ?? 'неизвестная ошибка');
     }
@@ -75,13 +91,14 @@ function bitrixDispatchCommand(
 
 function bitrixUsage(): string
 {
-    return "Команды: bitrix start|pause|resume|finish [H или HH:MM] (finish — дата начала незавершённого периода)\nbitrix timeman [YYYY-MM-DD]";
+    return "bitrix start|resume|finish [H, HH:MM или HH:MM:SS] (finish — дата начала незавершённого периода)\nbitrix pause [H или HH:MM]\nbitrix timeman [YYYY-MM-DD]\nbitrix timeman YYYY-MM-DD HH:MM:SS HH:MM:SS HH:MM:SS (начало, окончание, перерыв)";
 }
 
 /**
+ * @param array<string, string> $day
  * @return array<string, mixed>
  */
-function bitrixSendTimeman(string $bitrix24Url, string $bitrix24Token, int $bitrixUserId, string $action, ?string $time = null): array
+function bitrixSendTimeman(string $bitrix24Url, string $bitrix24Token, int $bitrixUserId, string $action, ?string $time = null, array $day = []): array
 {
     if ($bitrix24Url === '') {
         return ['ok' => false, 'error' => 'bitrix_url_missing'];
@@ -94,7 +111,7 @@ function bitrixSendTimeman(string $bitrix24Url, string $bitrix24Token, int $bitr
         'userId' => $bitrixUserId,
         'do' => $action,
         'time' => $time,
-    ], JSON_UNESCAPED_UNICODE);
+    ] + $day, JSON_UNESCAPED_UNICODE);
     if (!is_string($payload)) {
         return ['ok' => false, 'error' => 'encode_failed'];
     }
@@ -246,20 +263,21 @@ function bitrixFormatTimeman(array $data): string
                 $finishAt = new DateTimeImmutable('now');
             }
             $duration = $finishAt->getTimestamp() - $startAt->getTimestamp();
-            if ($duration < 0) {
-                $duration = 0;
+            if ($duration > 0) {
+                $hours = intdiv($duration, 3600);
+                $minutes = intdiv($duration % 3600, 60);
+                $seconds = $duration % 60;
+                $parts[] = sprintf('Длительность: %02d:%02d:%02d', $hours, $minutes, $seconds);
             }
-            $hours = intdiv($duration, 3600);
-            $minutes = intdiv($duration % 3600, 60);
-            $seconds = $duration % 60;
-            $parts[] = sprintf('Длительность: %02d:%02d:%02d', $hours, $minutes, $seconds);
         }
     }
 
-    $hours = intdiv($breakSeconds, 3600);
-    $minutes = intdiv($breakSeconds % 3600, 60);
-    $seconds = $breakSeconds % 60;
-    $parts[] = sprintf('Перерыв: %02d:%02d:%02d', $hours, $minutes, $seconds);
+    if ($breakSeconds !== 0) {
+        $hours = intdiv($breakSeconds, 3600);
+        $minutes = intdiv($breakSeconds % 3600, 60);
+        $seconds = $breakSeconds % 60;
+        $parts[] = sprintf('Перерыв: %02d:%02d:%02d', $hours, $minutes, $seconds);
+    }
 
     $statusText = 'Неизвестно';
     if ($status === 'OPENED') {

@@ -299,7 +299,7 @@ function buildHelpText(int $fromId, array $peerBitrixMap, array $peerTelethonMap
     ];
 
     if (isset($peerBitrixMap[$fromId])) {
-        $lines[] = "bitrix start|pause|resume|finish [H или HH:MM] (finish — дата начала незавершённого периода)\nbitrix timeman [YYYY-MM-DD]";
+        $lines[] = bitrixUsage();
     }
 
     if (isset($peerTelethonMap[$fromId])) {
